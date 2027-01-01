@@ -1,9 +1,13 @@
 # dsh-plugin-android-apk bundle patch.
-# Registers one Cordis plugin row: `android-apk-builder`, which exposes the
-# `build_android_apk` tool to agents of this profile.
+# Registers one Cordis plugin row: `android-apk-builder`, exposing the
+# `build_android_apk` tool.
 #
-# All options shown below are optional (defaults are compiled into the
-# plugin); edit this file to change them, then restart the profile.
+# Defaults live in the exported `Config` schema (including security defaults:
+# official checksums required, sandbox confinement/escalation honored).
+# Patch layers replace a row's whole `config` object (no deep merge), so if you
+# override keys here, restate the keys you want to keep. Optional operator keys:
+# `downloadRoot`, `apkOutputDir`, `buildTimeoutMs`, `allowUnverifiedDownloads`
+# (default false), `allowUnconfined` (default false), `acceptLicenses`.
 - insert:
     - id: android-apk-builder
       name: dsh-plugin-android-apk

@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-android-apk",
-  "version": "0.2.4",
-  "description": "DSH bundle plugin: build an Android project folder into an APK. Missing toolchain pieces (JDK / Android SDK cmdline-tools / Gradle) are downloaded into the plugin's own toolchain folder automatically.",
+  "version": "0.3.0",
+  "description": "DSH bundle plugin: build an Android Gradle project into an APK with host sandbox confinement, approval-based escalation, and verified toolchain downloads.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -14,14 +14,27 @@
     "README.md"
   ],
   "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "pack:dry": "npm pack --dry-run"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
   },
+  "engines": {
+    "dsh": ">=0.2.1-rc.1 <0.5.0-0",
+    "node": ">=18.18.0"
+  },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
     "@deepseek-ai/dsh-tools": ">=0.1.0-rc.6 <2",
     "@deepseek-ai/schemastery": "^3.18.1"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "~4.3.0",
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.2",
+    "@deepseek-ai/schemastery": "~3.21.0"
   }
 }

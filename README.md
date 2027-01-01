@@ -1,162 +1,202 @@
 # dsh-plugin-android-apk
 
-DeepSeek Harness (DSH) 插件：把一个安卓项目文件夹直接构建成 APK。
-缺少的工具链（JDK / Android SDK / Gradle）会自动**下载到工作文件夹内**，不污染用户目录。
+DeepSeek Harness（DSH）组合包（bundle）插件：把一个 Android Gradle 工程目录构建成 APK，自动准备缺失的 JDK / Android SDK / Gradle 工具链，并接入 DSH 宿主自身的**沙箱文件策略**与**一次性审批升权**。
 
-> 更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+- 当前版本：`0.3.0`
+- 声明兼容的 DSH 范围（`package.json` `engines.dsh`）：`>=0.2.1-rc.1 <0.5.0-0`
+- 已实测宿主：DSH **`0.4.0-rc.2`**（桌面端内置 CLI + 公开 npm `dsh-tools@0.4.0-rc.2`）；并对照官方 `dsh-v0.4.1-alpha.1` 源码核对了 `tools` / `working-directory` / `sandbox` 接口一致性。
 
-## 功能
+> 完整的安全审计、旧版（`0.2.4`）问题清单与本次修复对照见 [`SECURITY-REVIEW.md`](SECURITY-REVIEW.md)；逐版本变更见 [`CHANGELOG.zh-CN.md`](CHANGELOG.zh-CN.md) / [`CHANGELOG.md`](CHANGELOG.md)。
 
-- 识别 Gradle 安卓工程（`settings.gradle` / `settings.gradle.kts` / `build.gradle`），可选支持 Gradle Wrapper。
-- 自动准备工具链：
-  - **JDK**：系统 `JAVA_HOME`/`PATH` 里有满足要求的 Java（AGP 8 / Gradle 8 需要 ≥17，否则 ≥11，插件会先探测工程里的 AGP 版本）就直接用；否则按**当前系统与架构**下载对应的 Temurin JDK（Windows/Linux/macOS × x64/aarch64…，Windows 取 `.zip`、其它取 `.tar.gz`）到下载文件夹，**并复用上次下载的 JDK，不重复下载**。若请求的版本在该平台没有官方构建（例如 Temurin 没有 windows/aarch64 的 JDK 17），会自动沿 LTS 阶梯回退到有构建的版本（17 → 21 → 25）并在日志里说明原因。
-  - **Android SDK**：依次检查 `local.properties` 的 `sdk.dir`、`ANDROID_HOME`、`ANDROID_SDK_ROOT`、`%LOCALAPPDATA%\Android\Sdk`；都没有则下载 commandline-tools + platform-tools + build-tools + platform 到下载文件夹，并自动写入 `local.properties` 和接受许可。`local.properties` 里失效的 `sdk.dir`（指向已删除的 SDK）会被自动修正。
-  - **Gradle**：工程带可用 Wrapper 就用 Wrapper（若 Wrapper 的 Gradle 版本无法在当前 JDK 上运行，例如 Gradle 7.0 配 Java 17，则自动改为下载发行版）；否则按 `gradle-wrapper.properties` 里的版本（或配置的 `gradleVersion`）下载发行版。
-- 运行 `assemble<Variant>`（默认 `debug`，可用 `release`），把产物 APK 复制到输出文件夹。
-- **非 ASCII 路径自动处理**：当工程或 SDK 目录路径含有非 ASCII 字符（例如中文路径，AAPT2 在 Windows 上会因此无法读取 `android.jar`）时，自动把工程和 SDK 复制到一个可用的 ASCII 临时目录（`%TEMP%\dsh-android-build`）里构建，再把 APK 复制回你的输出文件夹。staged SDK 会缓存复用，不重复下载。
-- 所有下载、Gradle 发行版、依赖缓存（`GRADLE_USER_HOME`）都放在**插件自己的 `toolchain/` 目录**（`<插件安装目录>/toolchain`，可用 `downloadDir` 覆盖）。放在插件根目录意味着**所有会话、所有工程共用同一套工具链**——不会每个工作区各留一份几百 MB 的缓存，也不污染用户目录。
+## 功能概览
+
+- **工程识别与变体**：识别 `settings.gradle` / `settings.gradle.kts` / `build.gradle`；支持 `debug`、`release` 及 `stagingDebug` 等驼峰变体（运行 `assemble<Variant>`，`clean: true` 时先执行 `clean` 任务）。
+- **工作目录跟随会话**：相对路径优先基于 DSH `working-directory` 服务返回的会话当前工作目录解析（会话移动过工作目录后也不会再用过期的 `session.header.cwd`），无该服务时回退到会话 `header.cwd`。
+- **JDK 自动选择与下载**：
+  - 根据 AGP / Gradle 版本推断最低 Java 版本（AGP 8+ / Gradle 8+ 需要 Java 17，其余不低于 11）。
+  - 同时考虑 **Gradle 能否在所选 Java 上运行**（按官方 Gradle Java 兼容矩阵，覆盖至 Java 27）：优先复用系统 `JAVA_HOME` / `PATH` 或已下载 JDK 中兼容的版本；都不合适时才下载 Temurin JDK（按平台/架构取 `.zip` 或 `.tar.gz`，含 `ia32 → x86` 等映射与 macOS `Contents/Home` 布局）。
+  - 若平台没有请求版本的官方构建（例如 `win32/arm64` 无 JDK 17），经 Adoptium API 确认后沿 LTS 阶梯回退（如 17 → 21），后续 Gradle 会自动选择能在该 JDK 上运行的发行版。
+- **Android SDK 处理**：
+  - 检查 `local.properties` 的 `sdk.dir`（支持相对工程目录的路径与 Java properties 转义）、`ANDROID_HOME`、`ANDROID_SDK_ROOT`、系统默认 SDK 目录等。
+  - 优先使用**已包含目标 `compileSdk` 平台与 build-tools** 的现有 SDK；现有 SDK 只读使用，**不会被插件擅自安装/修改系统目录**。
+  - 当现有 SDK 缺少所需平台时，改用插件自管理的 `<downloadDir>/android-sdk`（自动下载官方 commandline-tools、写许可哈希、安装匹配的 platform 与 build-tools），并在非 ASCII staging 的副本里写好 `sdk.dir`。
+- **Gradle 启动方式（无 `.bat` / `sh` / `cmd.exe`）**：
+  - 有可用 `gradle-wrapper.jar` 时直接用 `java -classpath gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain` 启动，尊重项目锁定的 Gradle 版本（包括 ASCII staging 下也不丢弃 Wrapper）；`gradle-wrapper.properties` 配了 `distributionSha256Sum` 时由 Wrapper 原生校验。
+  - 无 Wrapper 或 Wrapper 版本与 JDK 不兼容时，下载所需 Gradle 发行版（版本号严格校验，且自动抬升到当前 Java 所需的最低 Gradle），通过 `java -classpath lib/gradle-launcher-<v>.jar`（附带 `lib/agents/*.jar` 的 `-javaagent`）运行 `org.gradle.launcher.GradleMain`。
+  - `sdkmanager` 同样通过 `java -classpath lib/sdkmanager-classpath.jar ... SdkManagerCli` 直接启动，不经过 Windows `cmd.exe`。
+- **APK 产物收集与复制**：构建前后对比 APK 快照（路径 + 修改时间 + 大小），优先报告本次新建/变化的产物；任务全部 `UP-TO-DATE` 时报告已有匹配变体产物并标记 `reused: true`。复制到 `apkOutputDir` 时使用排他创建（`COPYFILE_EXCL`），**绝不覆盖已有 APK**（重名自动加 `-2`、`-3` 后缀）。
+- **非 ASCII 路径处理**：工程或 SDK 路径含中文等非 ASCII 字符时，把工程复制到独立的 ASCII 临时目录（每次构建唯一目录，结束后自动清理）、按需缓存所选 platform/build-tools 的 ASCII SDK 子集，再把产物复制回 `apkOutputDir`。不会修改原工程的 `gradle.properties`。
 
 ## 安装
 
-在 DSH 宿主机器上（需要 `pnpm` 在 PATH 上）。把 `<插件路径>` 换成这个 tarball 在你机器上的实际位置，
-`<profile>` 换成你要装的 profile 名：
+推荐使用打包好的 tarball 安装（无需任何构建脚本授权）：
 
 ```bash
-dsh plugin --profile <profile> add "<插件路径>/dsh-plugin-android-apk-0.2.4.tgz"
+dsh plugin --profile <profile> add "<插件路径>/dsh-plugin-android-apk-0.3.0.tgz"
 ```
 
-> **`<profile>` 填什么？** 桌面端常见的是 `desktop`，Web 端常见的是 `web`，但名字由你自己决定，
-> 取决于当前跑的是哪个 profile——填错不会报错，只是"装到另一个 profile 去了"，当前会话看不到这个工具。
-> 查看本机有哪些 profile：`ls ~/.dsh/profiles`（Windows：`dir %USERPROFILE%\.dsh\profiles`）。
-> 想知道**当前**会话用的是哪个，可在任务管理器里看 DSH 主进程的命令行，末尾那个路径就是
-> `...\.dsh\profiles\<名字>`。
->
-> **插件与 profile 无关**：`cordis.patch.yml` 按包名插入一行插件，代码里没有写死任何 profile 名，
-> 所以 `desktop` / `web` / 自定义 profile 都同样可用。唯一的差别是**每个 profile 要各装一次**——
-> 它属于 profile 级依赖；如果你同时用桌面端和 Web 端（通常就是两个 profile），两边都装才会都出现。
+- `<profile>` 是你实际使用的 profile 名：桌面端通常是 `desktop`，Web 端通常是 `web`。查看已有 profile：
+  - Windows：`dir %USERPROFILE%\.dsh\profiles`（或 `%DSH_HOME%\profiles`）
+  - POSIX：`ls ~/.dsh/profiles`
+- `dsh plugin` 会在 profile 目录执行 `pnpm add`，并把包名追加进 `package.json` 的 `dsh.profile.bundles`，**保留原有 bundle 列表**；桌面端 DSH 自带 pnpm，独立 CLI 需 PATH 上有 `pnpm`。
+- 也可以传源码目录（如 `dsh plugin --profile desktop add "<本目录绝对路径>"`，此时依赖为 `link:`，修改源码后重启宿主生效）。**安装或升级后必须重启对应 DSH profile / 桌面端**，因为 bundle 集合在启动时确定。
 
-> 说明：`dsh plugin` 实际是在 profile 目录里执行 `pnpm add <spec>`，然后把声明了
-> `dsh.bundle.patch` 的包加入 `dsh.profile.bundles` 层。手动操作等价于：
-> 在 `~/.dsh/profiles/<profile>` 执行 `pnpm add <spec>`，再把包名加进
-> `package.json` 的 `dsh.profile.bundles`。
+### peerDependencies 与依赖隔离（重要）
 
-> ⚠️ **依赖声明为 `peerDependencies`（0.2.1 起）**：`@deepseek-ai/cordis` /
-> `@deepseek-ai/dsh-tools` / `@deepseek-ai/schemastery` 由 DSH 宿主提供并做解析拦截，
-> 插件**不能**自己装一份——否则 profile 里的旧副本会遮蔽宿主自己的 `tools` 行，导致
-> `1 required plugin did not activate`、桌面端无法启动。请不要在 profile 里手动
-> `pnpm add` 这三个包。
+`@deepseek-ai/cordis`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/schemastery` 声明在 `peerDependencies`（并仅用于开发与测试的 `devDependencies`）中，由宿主提供运行时实例与解析拦截。**不要**把它们写进 `dependencies` 或在 profile 里手动 `pnpm add`——否则 profile 里多出的旧 `dsh-tools` 副本可能遮蔽宿主 `tools` 行，造成桌面端无法启动（见历史 issue #2）。npm/pnpm 安装 tarball 时**不会**安装 `devDependencies`。
 
-## 使用
+版本门禁方面，DSH 在 `engines.dsh` 存在时**只按 `engines.dsh`** 判定（使用 `semver.satisfies(..., { includePrerelease: true })`，因此 `0.4.0-rc.2` 这类预发布版本号可以正常匹配）；没有 `engines.dsh` 时才回退检查 `@deepseek-ai/dsh*` 的 peer 范围。
 
-装好后，直接对 Agent 说“把 `xxx` 文件夹构建成 APK”，或显式调用工具：
+## 沙箱、审批与安全模型（`0.3.0` 新增）
+
+Android Gradle 工程会在 `settings.gradle`、`build.gradle`、`buildSrc`、自定义插件里执行**任意代码**。本插件不再绕过 DSH 权限体系，而是直接复用宿主服务（均通过 `ctx.get(...)` 可选探测，不强制写进 `inject`）：
+
+- **沙箱策略来源**：调用宿主 `ctx.sandboxPolicy.resolve({ session, parent })` 获取当前会话的真实沙箱模式与 `workspaceRoot`（DSH 标准组合包默认是 `workspace-write` + `approval: ask`）。
+- **受限模式通过 `ctx.sandbox.confine` 运行**：当有效模式为 `workspace-write` 时，Gradle 的 `java` argv 会先经 `ctx.sandbox.confine` 包装（Windows ACL restricted token、Linux bwrap/Landlock、macOS Seatbelt），文件写入被宿主沙箱约束在允许范围内。沙箱不可用时**失败关闭，绝不静默裸跑**。
+- **`read-only` 拒绝构建**：构建必然要写文件。在 `read-only` 下会在任何下载或写盘之前直接拒绝，并返回升权提示。
+- **一次性审批升权（与官方 bash 工具同语义）**：新增工具参数 `sandbox_permissions`（`"workspace-write"` 或 `"danger-full-access"`）和 `justification`（两者必须同时提供且理由非空）。请求比当前有效模式更宽的模式时，通过宿主 `ctx.approval.request` 发起**一次性审批**（记录审计事件）：
+  - `allowed-once` → 仅本次调用按获批模式执行；
+  - `rejected` / `unavailable` → 抛出策略错误（`isError: true`），绝不换路绕过；
+  - `cancelled` → 若调用信号已中止则按 `AbortError` 取消处理；
+  - 请求的权限不比当前模式更宽时按原模式执行（不会用参数把沙箱“降级”）。
+- **工作区路径边界（防符号链接逃逸）**：在非 `danger-full-access` 模式下，`project`、`apkOutputDir` 以及模型显式传入的 `downloadDir` 都必须在解析真实路径后落在 `workspaceRoot` 内。`workspace-write` 下 `GRADLE_USER_HOME` 默认放在 `<workspace>/.android-build/gradle-user-home`，确保沙箱子进程能写依赖与 Wrapper 缓存。
+- **中文（非 ASCII）工作区 + Windows `workspace-write` 的已知边界**：
+  - 如果**工作区路径本身是纯 ASCII**（只是子工程名或 SDK 路径含中文）：ASCII staging 放在 `<workspace>/.android-build/staging` 内，可直接在 `workspace-write` 沙箱里运行，**无需升权**。
+  - 如果**工作区根目录本身就含中文**（例如 `D:\中文工作区\示例工程\...`）：宿主沙箱（Windows ACL、Linux bwrap/Landlock、macOS Seatbelt）在 `workspace-write` 下只保证子进程能写「工作区目录 + 沙箱私有临时目录」，而工作区里的任何路径都非 ASCII，AAPT2 无法读取。此时插件会明确报错并提示：要么把工程移到 ASCII 工作区，要么**申请一次 `danger-full-access` 升权审批**（`sandbox_permissions: "danger-full-access"` + `justification`）。插件不会偷偷绕过沙箱去工作区外构建。
+- **环境变量白名单**：传给 Gradle 子进程的环境只保留 `PATH`、系统目录、`TEMP/TMP`、`HOME`/`USERPROFILE`、代理（`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`）等必要变量；**不会继承** `DEEPSEEK_API_KEY`、其他 API Token、以及 `JAVA_TOOL_OPTIONS` / `_JAVA_OPTIONS` / `GRADLE_OPTS` 等 JVM 参数注入变量。管理员可通过配置项 `extraEnv` 显式追加变量（仅配置层可设，模型工具参数不可设）。
+- **无沙箱服务的极简 profile**：若自定义 profile 没挂 `dsh-sandbox-policy`，插件默认拒绝无沙箱裸跑并给出说明；管理员可在 `cordis.patch.yml` 显式设 `allowUnconfined: true` 开启（仅限你完全信任的独立环境）。直接以脚本调用 `buildApk(args, exec, config)` 时不传 `ctx` 视为脚本调用方自担责任。
+
+> **残留安全边界说明（请务必了解）**：DSH 的沙箱是**文件写效果**沙箱，官方明确不限制网络访问与进程可见性，也不限制读取文件。因此不可信构建脚本仍可能读取宿主上其他可读文件并发起网络请求。**只构建你信任的工程**；需要隔离网络与全盘读取时应在容器 / 虚拟机 / 独立用户账户中运行。
+
+## 使用与参数
+
+安装并重启后，直接告诉 Agent：“把 `xxx` 目录构建成 APK”，或调用工具：
 
 ```
 build_android_apk(project="myapp", variant="debug", clean=false)
 ```
 
-参数：
+| 参数 | 类型 | 说明 | 默认 |
+| --- | --- | --- | --- |
+| `project` | string（必填） | Android 工程目录；相对路径按会话当前工作目录解析 | 无 |
+| `variant` | string | 要 assemble 的变体（1–80 位字母数字，保留驼峰大小写，如 `stagingDebug`） | 配置 `defaultVariant` 或 `debug` |
+| `clean` | boolean | 先执行 Gradle `clean` 任务 | `false` |
+| `downloadDir` | string | 本次工具链下载目录（`workspace-write` 下须在工作区内） | 配置 `downloadRoot` 或持久缓存目录 |
+| `apkOutputDir` | string | APK 复制输出目录（`workspace-write` 下须在工作区内） | `<workspace>/apk` |
+| `gradleVersion` | string | 下载 Gradle 时使用的版本（严格数字点分，支持 `-rc-N`；禁止路径字符） | 配置值或 `8.9` |
+| `compileSdk` | integer | 覆盖检测到的 `compileSdk`（1–1000） | 自动检测，未知时 `34` |
+| `timeoutMs` | integer | 本次构建最长执行毫秒数（500–7200000），超时终止进程树 | 配置 `buildTimeoutMs`（默认 30 分钟） |
+| `sandbox_permissions` | enum | 需要升权到的沙箱模式：`workspace-write` / `danger-full-access`，须与 `justification` 同传 | 不传（按当前会话策略） |
+| `justification` | string | 升权理由（展示给用户审批并写入审计日志） | 不传 |
 
-| 参数 | 说明 | 默认 |
-| --- | --- | --- |
-| `project` | 安卓工程文件夹路径（相对路径基于会话工作目录） | 必填 |
-| `variant` | Gradle 变体（debug / release 等，大小写保留：`stagingDebug` → `assembleStagingDebug`） | `debug` |
-| `clean` | 是否先 clean 全量重建 | `false` |
-| `downloadDir` | 工具链下载目录（相对路径基于会话工作目录） | `<插件目录>/toolchain` |
-| `apkOutputDir` | APK 复制目录 | `<workspace>/apk` |
-| `gradleVersion` | 无可用 Wrapper 时下载的 Gradle 版本 | `8.9` |
-| `compileSdk` | 覆盖自动检测的 compileSdk | 自动检测，未知时 34 |
+返回结构化对象（符合 `output.schema`，且保证可无损 JSON 序列化）：
 
-返回：`ok`、`message`、`apks[]`（原始路径 + 复制路径 + 大小 + `staged` 标记）、`logTail`、`durationMs` 等。只返回**本次构建产出**的 APK（按修改时间过滤，不会把上次的旧包一起报上来）。
+- `ok`（boolean，模型需检查此字段）、`message`、`durationMs`、`sandboxMode`
+- `apks[]`：`path`（构建完成后仍存在的 APK 路径）、`bytes`、`copiedTo`（复制成功时存在）、`buildPath`（非 staging 构建时的原始构建路径）、`staged`、`reused`
+- `downloadsDir`、`jdk`、`sdk`、`gradle`、`logTail`（受 `logTailChars` 限制）
 
-插件级配置（`cordis.patch.yml` 里的 `config`，可选）：
+`output.render` 返回简洁文本摘要（APK 路径 + 关键日志尾部，失败时最多几千字），**不会**把上百 KB 的原始 JSON 塞进模型上下文。策略/审批拒绝、参数非法（`ToolArgsError`）和取消（`AbortError`）按宿主约定抛出异常（`isError: true` 或 `TOOL_ABORTED`）。
+
+## 插件配置（`cordis.patch.yml` 或 profile 覆盖层）
+
+bundle 自带 `cordis.patch.yml` 插入行 `id: android-apk-builder`，默认只写少量配置，其余由 `Config` schema 填充。注意：**patch 对同一行按 id 整体替换 `config`，不做深合并**；用户覆盖层写自定义字段时，建议把仍需保留的键一并写全（未写的键仍由 schema 默认值补齐）。
 
 ```yaml
-config:
-  defaultVariant: debug
-  jdkMajor: 17
-  gradleVersion: "8.9"
+- insert:
+    - id: android-apk-builder
+      name: dsh-plugin-android-apk
+      config:
+        defaultVariant: debug
+        jdkMajor: 17
+        gradleVersion: "8.9"
+        # 可选配置与默认值：
+        # downloadRoot: "D:/android-toolchain"     # 默认 <DSH_HOME>/cache/android-apk-toolchain
+        # apkOutputDir: ""                        # 默认 <workspace>/apk
+        # compileSdk: 0                           # 0 = 自动检测
+        # buildTimeoutMs: 1800000                 # 30 分钟总构建超时
+        # logTailChars: 40000                     # 结构化 logTail 上限
+        # gradleUserHome: ""                      # 自定义 GRADLE_USER_HOME
+        # commandlineToolsRevision: "11076708"    # 固定下载的 Android cmdline-tools 版本号
+        # acceptLicenses: true                    # 自动写入 SDK 许可哈希（设 false 则须手动先接受）
+        # extraEnv: { "CUSTOM_FLAG": "1" }        # 仅配置层可注入的非敏感环境变量
+        # allowUnverifiedDownloads: false         # 危险开关：允许无摘要下载可执行文件（切勿开启）
+        # allowUnconfined: false                  # 危险开关：profile 无沙箱服务时仍允许裸跑
 ```
 
-## 下载与镜像
+### 工具链默认缓存目录变更（0.2.4 → 0.3.0）
 
-| 组件 | 默认源 | 回退镜像 |
-| --- | --- | --- |
-| JDK (Temurin) | api.adoptium.net | mirrors.tuna.tsinghua.edu.cn/Adoptium |
-| Gradle | services.gradle.org | mirrors.cloud.tencent.com/gradle、mirrors.aliyun.com |
-| Android cmdline-tools | dl.google.com | mirrors.cloud.tencent.com/AndroidSDK |
+- `0.2.4` 默认放在插件包目录内的 `<plugin>/toolchain`，升级插件时 pnpm 重建包目录会把几百 MB 工具链一起删掉，且包目录可能是只读的。
+- `0.3.0` 默认放在 **`<DSH_HOME>/cache/android-apk-toolchain`**（`DSH_HOME` 未设置时为 `~/.dsh`），跨插件版本、跨会话共享，升级插件不再重下工具链。若你之前在 `<旧插件目录>/toolchain` 有缓存，可以手动把里面的 `jdk` / `gradle` / `android-sdk` 子目录拷到新缓存目录复用（或用 `downloadRoot` 指到旧路径）。
 
-网络受限（如国内直连 Google 不稳）时，插件会自动尝试回退镜像；也可以先用代理保证
-`dl.google.com` / `services.gradle.org` / `api.adoptium.net` 可达。
+## 下载源、镜像与完整性校验
 
-**下载完整性校验**：拿得到上游官方摘要时会逐个比对，不匹配的镜像直接跳过并换下一个——
+| 组件 | 默认源 | 回退镜像 | 校验依据（只信官方源） |
+| --- | --- | --- | --- |
+| JDK (Temurin) | `api.adoptium.net`（解析 GitHub release 资产与官方 SHA-256） | 清华 Adoptium 镜像（仅取与官方 API 完全同名文件） | Adoptium assets API 的 `checksum`（SHA-256）+ 文件大小 |
+| Gradle | `services.gradle.org` | 腾讯 `mirrors.cloud.tencent.com/gradle`、阿里镜像 | **统一去 `https://services.gradle.org/distributions/<归档>.sha256` 取官方 SHA-256**，绝不取镜像自己的 sha256 文件 |
+| Android cmdline-tools | `dl.google.com` | 腾讯 `mirrors.cloud.tencent.com/AndroidSDK` | 官方 `repository2-*.xml` 中该文件名的 `<checksum>`（优先 SHA-256；官方目前对该归档只发布 SHA-1 时用其官方 SHA-1）+ `<size>` 精确字节数 |
 
-| 组件 | 校验来源 | 算法 |
-| --- | --- | --- |
-| JDK (Temurin) | Adoptium assets API 的 `checksum`（清华镜像为 `<归档>.sha256.txt`） | SHA-256 |
-| Gradle | `<发行版>.sha256`（与 zip 同目录） | SHA-256 |
-| Android cmdline-tools | Google `repository2-*.xml` 里的 `<checksum>` | SHA-1 / SHA-256 |
+安全策略（默认开启，无需配置）：
 
-摘要源拿不到（镜像未提供、`dl.google.com` 不可达）时跳过校验、照常下载，不会阻塞构建；
-校验通过会在 `logTail` 里打印 `[dl] … checksum verified …`。
+1. **无摘要即拒绝下载**（在网络请求发出之前就拒绝）：任何候选源拿不到可信官方摘要就直接跳过、不下载。只有显式把配置 `allowUnverifiedDownloads` 改为 `true` 才允许回退到不校验（会在日志中打 `WARNING`）。
+2. **HTTPS 防降级**：禁止非 HTTPS URL 和 `https://` → `http://` 重定向降级，限制重定向次数，拒绝内嵌用户名密码的 URL。
+3. **超时与大小上限**：下载有总超时（默认 15 分钟）和无数据空闲超时（默认 60 秒），有最大字节上限和官方精确字节数校验；传输用 Node 原生 `pipeline` 写入唯一 `.part` 文件，校验全部通过后才原子改名成正式文件。
+4. **响应内容真实性检查**：即使开启 `allowUnverifiedDownloads`，也会检查文件头必须是 ZIP（`PK`）或 gzip（`1F 8B`）魔数，拦截镜像返回 200 状态码的 HTML 错误页/登录页。
+5. **镜像网络提示**：如果宿主机网络访问 GitHub Release 有证书拦截/代理问题，清华镜像同名归档会作为带官方 SHA-256 校验的有效回退。Node 24 环境也可通过 `NODE_USE_ENV_PROXY=1` 让内置 `fetch` 使用系统代理环境变量。
+
+## 压缩包安全（防供应链攻击落到磁盘）
+
+下载归档在解压**之前**先做纯 Node 预校验，再解压到独立私有临时目录，解压后做真实路径检查，最后把内部目录原子移动到目标位置（不直接覆盖共享目录）：
+
+- 拒绝路径穿越（`..`）、绝对路径、盘符路径（`C:`）、反斜杠绕过、NUL/控制字符、NTFS 备用数据流冒号（`:`）、Windows 保留设备名（`CON` 等）和尾随点/空格；
+- 拒绝 ZIP 内符号链接条目、加密条目、未知压缩方法、重复路径（Windows 下不区分大小写判重）；
+- 限制总条目数和最大解压总字节数（默认 6 GiB）、异常压缩比（防 zip bomb）；
+- `.tar.gz` 额外解析 ustar/PAX 头，校验符号链接与硬链接目标不会逃出解压根；
+- 解压后遍历全部文件/目录，验证 `realpath` 均落在目标临时根目录内，拒绝指向外部的符号链接；合并到目标目录时不覆盖任何已有文件。
+
+## 跨进程并发与原子性
+
+- JDK / Android SDK / 每个 Gradle 版本的准备过程分别持有跨进程文件锁（`withFileLock`）：锁内容带 `pid:UUID` 持有者令牌、定期刷新 mtime 心跳；只有**持有者 PID 确认已死亡**（或锁元数据完全不可读且已过期）时才通过“原子 rename 到墓碑文件”回收，绝不按时间抢占仍存活进程的锁，释放时只删自己令牌的锁。
+- 下载、解压、最终目录落位全部先写临时位置再 rename/move；下载失败自动清理半截归档和 `.extract-*` 临时目录，旧版残留的不可用目录会先挪到一边再替换，失败可回滚。
+- `build_android_apk` 声明 `isConcurrencySafe: () => false`，模型不会把两次构建放进同一个并行工具组；跨进程并发构建同一中文路径工程时使用各自独立的 staged 工程目录，不会互删文件，结束后自动清理。
+
+## 开发与测试
+
+源码纯 ESM JavaScript（无构建步骤），运行时只依赖 Node 内置模块和上述三个宿主 peer 包。
+
+```bash
+# 安装纯开发依赖（不会污染用户安装 tarball 时的运行时依赖）
+npm install
+npm test
+```
+
+- 测试使用 Node 内置 `node:test`（归档安全、下载校验与镜像跳过、锁并发/防误抢、超时/中止、沙箱策略/审批升权、非 ASCII staging 与产物收集），**无需本机预装 JDK 或 Android SDK**（Gradle 子进程用注入的执行器模拟）。
+- 宿主契约测试会在本地 `node_modules` 或环境变量 `DSH_PLUGIN_TEST_MODULES`（指向含 `@deepseek-ai/*` 的 `node_modules` 目录）中寻找真实的 `@deepseek-ai/dsh-tools`、`schemastery`、`cordis`，验证 `defineTool` 参数校验、配置 schema、无损 JSON 快照与 `output.schema`；找不到时明确 skip 而不是误报失败。
+- 打包检查：`npm run pack:dry`。`package.json` 的 `files` 白名单只发布 `lib/`、`cordis.patch.yml`、`README.md`（外加 npm 自动附带的 `package.json`、`LICENSE`），测试和审计文档不会混进 tarball。
 
 ## 目录结构
 
-安装包（tarball）内包含：
-
 ```
-package/
-├── package.json        # dsh.bundle.patch 声明（profile 层识别依据）
-├── cordis.patch.yml    # 插件行：android-apk-builder
+├── package.json          # dsh.bundle.patch 声明、engines.dsh、peerDependencies + devDependencies
+├── cordis.patch.yml      # 插入 android-apk-builder 行
 ├── lib/
-│   ├── index.js        # Cordis 插件入口 + build_android_apk 工具定义
-│   ├── build.js        # 构建编排（检测/下载/ASCII staging/assemble/复制 APK）
-│   └── download.js     # 下载/解压/镜像回退/校验助手（仅用 Node 内置模块）
-└── README.md
+│   ├── index.js          # Cordis 入口、Config schema、defineTool 定义、参数/输出渲染
+│   ├── build.js          # 沙箱与审批、JDK/SDK/Gradle 准备、纯 java 启动、staging、产物收集
+│   ├── download.js       # HTTPS 下载、官方校验和解析、超时/大小/魔数检查、镜像回退
+│   ├── archive.js        # ZIP / tar.gz 预校验、隔离解压、realpath 检查、安全合并
+│   └── lock.js           # 跨进程文件锁（令牌所有权、心跳、死 PID 原子回收）
+├── test/                 # node:test 回归测试与契约测试
+├── CHANGELOG.md / CHANGELOG.zh-CN.md
+├── RELEASES.txt          # 当前打包 tarball 的 SHA-256 台账
+├── SECURITY-REVIEW.md    # 本次安全与兼容性审查报告
+└── dsh-plugin-android-apk-0.3.0.tgz
 ```
 
-仓库里（不随 tarball 发布）：
+## 常见问题（FAQ）
 
-```
-package1/
-├── CHANGELOG.md                          # 每个版本的改动记录（每次发版必更新）
-├── RELEASES.txt                          # 发布台账：维护约定 + 各版本 tgz 的 SHA-256
-├── dsh-plugin-android-apk-<version>.tgz  # 历史版本全部保留，不删除
-└── test/
-    ├── <最小 Android 工程>                # settings.gradle / app/ …，用于真实构建验证
-    ├── run-build.mjs                     # 无头驱动：脱离 DSH 直接跑 buildApk
-    └── progress-throttle.test.mjs        # 下载进度与监听器泄漏的回归测试
-```
-
-> `test/`、`CHANGELOG.md`、`RELEASES.txt` 与历史 tgz 都随 `package.json` 的 `files`
-> 白名单排除，不会打进 tarball；它们只存在于源码仓库。
-
-## 常见问题
-
-- **构建失败 / 工具没出现**：安装后必须重启 DSH；`dsh plugin` 需要 `pnpm` 在 PATH。
-- **工具报 `userRender is not a function` / 注册失败 / 输出被拒**：DSH 要求每个工具声明
- `output.render`（一个返回 `[{ type: "text", text }]` 数组的函数）。本插件自 0.2.1 起已内置；
- 若你看到该错误，说明装的是旧版本，**升级到 ≥0.2.1**。同理 `apks[]` 的 `staged` 字段也已在
- `output.schema` 中声明（`additionalProperties: false` 下缺字段会导致 `INVALID_TOOL_OUTPUT`）。
-- **装完 DSH 起不来（`1 required plugin did not activate` / `tools failed to import`）**：
-  这是 0.2.0 及以前把 `@deepseek-ai/*` 写成 `dependencies` 导致的——pnpm 会往 profile 装一份
-  旧的 `dsh-tools`，遮蔽宿主自己的 `tools` 行。**升级到 ≥0.2.1**（已改为 `peerDependencies`），
-  并删除 profile 里的残留副本
-  `~/.dsh/profiles/<profile>/node_modules/@deepseek-ai/dsh-tools`。
-- **工程路径含中文/非 ASCII**：插件会自动 staging 到 ASCII 临时目录构建（并给 `gradle.properties`
-  加 `android.overridePathCheck=true`），无需手动处理；staged SDK 会缓存复用，APK 仍复制回你的输出文件夹。
-- **依赖下载超时**：Gradle 依赖（AGP、AndroidX）从 `dl.google.com` 拉取，网络不稳时可能超时；
-  插件使用下载文件夹里已缓存的依赖，可先手动 `gradle assembleDebug` 预热，或配置代理。
-- **下载很慢**：首次会拉取 JDK（约 180MB）+ cmdline-tools（约 150MB）+ Gradle（约 130MB），
-  后续复用插件 `toolchain/` 里的缓存；依赖缓存也在该目录（`gradle-user-home`）。
-- **插件升级后要重新下载工具链**：`toolchain/` 在插件自己的目录里，而 pnpm 升级插件时会重建该目录，
-  所以升版本会丢掉缓存（约 460MB 需重下）。想让它跨版本存活，就在 `cordis.patch.yml` 里把
-  `downloadRoot` 指到一个固定路径（如 `D:/android-toolchain`），或用工具参数 `downloadDir`。
-- **build-tools 版本不匹配**：插件从 `sdkmanager --list` 里挑与 compileSdk 同大版本的最新
-  build-tools；可传 `compileSdk` 覆盖检测结果。
-- **老工程需要 JDK 8/11**：插件会先探测工程里的 AGP / Gradle 版本来推断所需 JDK（AGP 8、Gradle 8 → 17；否则 11）：系统 JDK 满足就直接用，不满足才下载，且下载版本不会低于该要求（`jdkMajor` 只在需要下载时生效）。需要 JDK 8 的老工程请自行配好 `JAVA_HOME`（插件最低要求 Java 11）。
-- **非 Windows / Linux / Termux 宿主**：构建路径已平台化，非 Windows 下 Java 用 `java`（`which` 定位）、
- sdkmanager 用 `sdkmanager` 脚本（自动 `chmod +x`）、Gradle 用 `gradlew`/`gradle`，下载按
- 平台取 Adoptium 三元组（Linux/macOS 为 `.tar.gz`），解压回退链为 `unzip → python3 -m zipfile → tar`。
- 社区已在 **Termux (aarch64, Android 15)** 上端到端跑通：`ok: true`、产出真实 APK（含
- `classes.dex` / `AndroidManifest.xml` 等）。注意该实测用的是**预装**的 JDK 21 + SDK 34.0.4，
- Linux 上"从零下载 SDK"那条路径未被该次实测覆盖。
+- **装完 DSH 起不来 / `1 required plugin did not activate` / `tools failed to import`**：本插件自 `0.2.1` 起用 `peerDependencies`，`0.3.0` 额外用真实桌面端 `dsh plugin add` 和 `web` profile 启动验证过。如果你 profile 里曾手动安装过 `@deepseek-ai/dsh-tools` 副本，先删掉 `<profile>/node_modules/@deepseek-ai/dsh-tools` 并重启。
+- **工具不存在**：确认装的是当前会话使用的 profile（桌面端常见 `desktop`，Web 常见 `web`），并且**重启了该 profile / 桌面端**。
+- **工具报 `userRender is not a function` 或 `INVALID_TOOL_OUTPUT`**：说明加载的是 `0.2.0` 或更早版本；升级到本版本（`output.render` 和 `output.schema` 已按 `dsh-tools@0.4.0-rc.2` 验证，可选字段不会返回 `undefined`）。
+- **提示 `read-only` 拒绝或工程在 `workspaceRoot` 之外**：这是宿主沙箱策略在起作用（不再静默绕过）。确认确实需要后，Agent 应只**一次**携带 `sandbox_permissions` 和 `justification` 重新请求升权，由你在审批弹窗决定是否允许；用户拒绝后不要反复重试。
+- **老工程需要 JDK 8**：插件最低按 Java 11 规划（AGP 7+/现代 Gradle 不再支持 JDK 8 运行）。纯老工程请自行配好 `JAVA_HOME` 并在沙箱允许的环境中构建。
+- **Gradle 依赖下载慢**：`GRADLE_USER_HOME` 在 `workspace-write` 下默认位于 `<workspace>/.android-build/gradle-user-home`，可复用后续构建缓存；网络受限时可确保 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量已在启动 DSH 前设置（会被白名单传给 Gradle）。

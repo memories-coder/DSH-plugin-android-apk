@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-android-apk",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "DSH bundle plugin: build an Android Gradle project into an APK with host sandbox confinement, approval-based escalation, and verified toolchain downloads.",
   "type": "module",
   "main": "lib/index.js",

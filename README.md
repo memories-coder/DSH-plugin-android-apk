@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）组合包（bundle）插件：把一个 Android Gradle 工程目录构建成 APK，自动准备缺失的 JDK / Android SDK / Gradle 工具链，并接入 DSH 宿主自身的**沙箱文件策略**与**一次性审批升权**。
 
-- 当前版本：`0.3.2`
+- 当前版本：`0.3.3`
 - 声明兼容的 DSH 范围（`package.json` `engines.dsh`）：`>=0.2.1-rc.1 <0.5.0-0`
 - 已实测宿主：DSH **`0.4.0-rc.2`**（桌面端内置 CLI + 公开 npm `dsh-tools@0.4.0-rc.2`）；并对照官方 `dsh-v0.4.1-alpha.1` 源码核对了 `tools` / `working-directory` / `sandbox` 接口一致性。
 
@@ -21,20 +21,21 @@ DeepSeek Harness（DSH）组合包（bundle）插件：把一个 Android Gradle 
   - 优先使用**已包含目标 `compileSdk` 平台与 build-tools** 的现有 SDK；现有 SDK 只读使用，**不会被插件擅自安装/修改系统目录**。
   - 当现有 SDK 缺少所需平台时，改用插件自管理的 `<downloadDir>/android-sdk`（自动下载官方 commandline-tools、写许可哈希、安装匹配的 platform 与 build-tools），并在非 ASCII staging 的副本里写好 `sdk.dir`。
 - **Gradle 启动方式（无 `.bat` / `sh` / `cmd.exe`）**：
-  - 有可用 `gradle-wrapper.jar` 时直接用 `java -classpath gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain` 启动，尊重项目锁定的 Gradle 版本（包括 ASCII staging 下也不丢弃 Wrapper）；`gradle-wrapper.properties` 配了 `distributionSha256Sum` 时由 Wrapper 原生校验。
-  - 无 Wrapper 或 Wrapper 版本与 JDK 不兼容时，下载所需 Gradle 发行版（版本号严格校验，且自动抬升到当前 Java 所需的最低 Gradle），通过 `java -classpath lib/gradle-launcher-<v>.jar`（附带 `lib/agents/*.jar` 的 `-javaagent`）运行 `org.gradle.launcher.GradleMain`。
+  - 以「主要 Gradle 版本」（工具参数 `gradleVersion` / 配置 `gradleVersion`）为准：若工程 `gradle-wrapper.jar` 锁定的版本与该主要版本一致，则直接用 `java -classpath gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain` 启动（`gradle-wrapper.properties` 配了 `distributionSha256Sum` 时由 Wrapper 原生校验；ASCII staging 下也不丢弃 Wrapper）。
+  - 无 Wrapper、Wrapper 版本与主要 Gradle 不一致，或 Wrapper 与 JDK 不兼容时，使用主要 Gradle 发行版（缺失时自动下载并校验官方 SHA-256；版本号严格校验，且自动抬升到当前 Java 所需的最低 Gradle），通过 `java -classpath lib/gradle-launcher-<v>.jar`（附带 `lib/agents/*.jar` 的 `-javaagent`）运行 `org.gradle.launcher.GradleMain`。
   - `sdkmanager` 同样通过 `java -classpath lib/sdkmanager-classpath.jar ... SdkManagerCli` 直接启动，不经过 Windows `cmd.exe`。
 - **APK 产物收集与复制**：构建前后对比 APK 快照（路径 + 修改时间 + 大小），优先报告本次新建/变化的产物；任务全部 `UP-TO-DATE` 时报告已有匹配变体产物并标记 `reused: true`。复制到 `apkOutputDir` 时使用排他创建（`COPYFILE_EXCL`），**绝不覆盖已有 APK**（重名自动加 `-2`、`-3` 后缀）。
 - **非 ASCII 路径处理**：工程或 SDK 路径含中文等非 ASCII 字符时，把工程复制到独立的 ASCII 临时目录（每次构建唯一目录，结束后自动清理）、按需缓存所选 platform/build-tools 的 ASCII SDK 子集，再把产物复制回 `apkOutputDir`。不会修改原工程的 `gradle.properties`。
 - **分阶段百分比进度（`0.3.2` 新增）**：打包任务在页面显示进度条与阶段说明：初始化 → 检查工程 → 下载/准备 JDK → 下载/准备 Android SDK → 准备构建目录 → 下载/准备 Gradle → 实时解析 Gradle 输出 `> Task …` 计数推进 → 收集与复制 APK → 完成 100%。下载 JDK/SDK/Gradle 时显示已下载 MB 数，进度只增不减；下载 Gradle 任务同样有进度。
-- **工程预检与「一键修复提示词」（`0.3.2` 新增）**：页面「预检工程」只读检查（不下载、不写盘、不起子进程）：是否为 Gradle 工程、AGP 版本、compileSdk 检测/回退、Wrapper 是否缺失或与所需 Java 不兼容、需要下载的 Gradle 版本、`local.properties` 的 `sdk.dir` 是否失效、中文路径提示等。发现错误/警告时点「复制修复提示词」，即可把问题清单、修复建议、当前打包参数和 `build_android_apk` 调用要求复制给 AI 一键修复。
+- **工程预检与「一键修复提示词」（`0.3.2` 新增）**：页面「预检工程」只读检查（不下载、不写盘、不起子进程）：是否为 Gradle 工程、AGP 版本、compileSdk 检测/回退、Wrapper 是否缺失或与所需 Java 不兼容、主要 Gradle 是否需要下载、`local.properties` 的 `sdk.dir` 是否失效、本机/插件管理的 Android SDK 是否缺目标平台、中文路径提示等。发现错误/警告时点「复制修复提示词」，即可把问题清单、修复建议、当前打包参数和 `build_android_apk` 调用要求复制给 AI 一键修复。
+- **主要 Gradle 语义与 Android SDK 页面下载（`0.3.3` 新增）**：Gradle 版本从「备用/回退」改称并改行为「主要 Gradle 版本」，工程 Wrapper 仅在锁定同一版本时复用，否则使用主要 Gradle 发行版；预检会采用页面当前选择的主要 Gradle 与 compileSdk，已下载的版本不会再误报需要下载。页面新增「Android SDK 下载 / 删除」卡片，可直接下载/删除插件管理的 Android SDK（commandline-tools + platform-tools + platforms;android-N + build-tools）。
 
 ## 安装
 
 推荐使用打包好的 tarball 安装（无需任何构建脚本授权）：
 
 ```bash
-dsh plugin --profile <profile> add "<插件路径>/dsh-plugin-android-apk-0.3.2.tgz"
+dsh plugin --profile <profile> add "<插件路径>/dsh-plugin-android-apk-0.3.3.tgz"
 ```
 
 - `<profile>` 是你实际使用的 profile 名：桌面端通常是 `desktop`，Web 端通常是 `web`。查看已有 profile：
@@ -103,13 +104,14 @@ build_android_apk(project="myapp", variant="debug", clean=false)
 
 在支持 Web 界面的 profile（例如桌面端或 `web` profile，DSH `0.4` 结构）安装并重启后，左侧导航栏（`插件`、`自动化任务` 所在那排，紧邻「更多」上方）会出现 **「APK 打包」** 入口（与“任务看板”同样使用 `sidebar.panellist` + `main` 插槽）。纯 `headless` / CLI profile 没有页面，但 `build_android_apk` 工具照常可用。
 
-页面提供三块功能：
+页面提供四块功能：
 
-1. **Gradle 下载 / 删除**：显示工具链缓存目录与已下载 Gradle 列表，支持输入版本下载（后台任务、进度可见）或点按钮删除（浏览器二次确认；仅允许删除 `<downloadRoot>/gradle/gradle-<严格版本号>` 普通目录，拒绝路径穿越、符号链接和缺少 `lib/` 的异常目录）。
-2. **参数填写后直接打包**：填写工程绝对路径、变体、`clean`、`compileSdk`、备用 Gradle 版本、输出目录与超时时间后，点 **「直接开始打包」** 在宿主后台执行（页面切走任务也继续跑），下方展示实时日志、可取消任务、成功后直接复制 APK 路径。
+1. **Gradle 下载 / 删除**：显示工具链缓存目录与已下载 Gradle 列表，支持输入版本下载（后台任务、进度可见，下载后自动设为主要 Gradle 版本）或点按钮删除（浏览器二次确认；仅允许删除 `<downloadRoot>/gradle/gradle-<严格版本号>` 普通目录，拒绝路径穿越、符号链接和缺少 `lib/` 的异常目录）。列表里的「设为主要 Gradle」可切换打包使用的 Gradle 版本；若已缓存了非默认版本且尚未手动指定，页面会自动采用最新已缓存版本，预检不会误报需要下载默认版本。
+2. **Android SDK 下载 / 删除（`0.3.3` 新增）**：可选择 API 级别（compileSdk，例如 34/35/36）在页面直接下载/安装插件管理的 Android SDK（自动准备 JDK、下载官方 commandline-tools、安装 `platform-tools`、`platforms;android-N` 与匹配的 `build-tools`，带进度条和实时日志）；显示插件管理 SDK 的路径、已安装 platforms、build-tools、commandline-tools/platform-tools 状态，并支持删除（浏览器二次确认；只删除 `<downloadRoot>/android-sdk`，不碰系统/用户自带 SDK，且打包或 SDK 下载任务运行中拒绝删除）。系统里已有包含目标 compileSdk 的 SDK 时打包仍优先只读使用系统 SDK。
+3. **参数填写后直接打包**：填写工程绝对路径、变体、`clean`、`compileSdk`、主要 Gradle 版本、输出目录与超时时间后，先点 **「预检工程」** 只读检查（传参使用当前主要 Gradle 与 compileSdk），再点 **「直接开始打包」** 在宿主后台执行（页面切走任务也继续跑），下方展示进度条、实时日志、可取消任务、成功后直接复制 APK 路径。
    - **沙箱边界**：直接打包沿用宿主 `sandboxPolicy` 与 `ctx.sandbox.confine`，但因为是页面触发的无会话调用，工作区范围被收敛为**所选工程目录本身**（默认输出到 `<工程>/apk`），不会要求写整个进程 cwd。若宿主默认沙箱为 `read-only`，页面直接打包会按策略拒绝并提示改用「复制参数给 AI」让 AI 走一次性审批升权。
-   - **并发保护**：页面同一时间只允许一个打包任务运行；下载、删除和构建仍复用跨进程文件锁。注意工程自带可用 Wrapper 时打包优先用 Wrapper（页面下载的 Gradle 作为无 Wrapper 时的缓存）。
-3. **复制参数给 AI（改代码再构建）**：可额外填写一句补充要求（例如“把 minSdk 改成 26 后打包 release”），点击 **「复制参数给 AI」** 会生成带参数 JSON 块、补充说明与升权注意事项的提示词，或点 **「仅复制参数 JSON」** 只复制工具参数。若浏览器拦截自动复制权限，页面会自动弹出**已全选文本的兜底框**，按 `Ctrl+C` 即可复制；右上角 **「去会话窗口粘贴给 AI →」** 可切回对话窗口。
+   - **并发保护**：页面同一时间只允许一个打包任务、一个 Android SDK 下载任务运行；下载、删除和构建仍复用跨进程文件锁。工程 Wrapper 与主要 Gradle 版本一致时用 Wrapper 启动，否则使用主要 Gradle 发行版。
+4. **复制参数给 AI（改代码再构建）**：可额外填写一句补充要求（例如“把 minSdk 改成 26 后打包 release”），点击 **「复制参数给 AI」** 会生成带参数 JSON 块、补充说明与升权注意事项的提示词，或点 **「仅复制参数 JSON」** 只复制工具参数。若浏览器拦截自动复制权限，页面会自动弹出**已全选文本的兜底框**，按 `Ctrl+C` 即可复制；右上角 **「去会话窗口粘贴给 AI →」** 可切回对话窗口。
 
 **接口安全**：页面的后端接口挂在宿主 `ctx.webServer` 下且使用默认 `auth: 'required'`（未登录请求会被宿主返回 401），并额外校验同源 `Origin` / `Sec-Fetch-Site`、请求体大小上限（64 KB）。
 
@@ -207,7 +209,7 @@ npm test
 ├── CHANGELOG.md / CHANGELOG.zh-CN.md
 ├── RELEASES.txt          # 当前打包 tarball 的 SHA-256 台账
 ├── SECURITY-REVIEW.md    # 本次安全与兼容性审查报告
-└── dsh-plugin-android-apk-0.3.2.tgz
+└── dsh-plugin-android-apk-0.3.3.tgz
 ```
 
 ## 常见问题（FAQ）

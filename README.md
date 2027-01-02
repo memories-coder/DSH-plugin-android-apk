@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）组合包（bundle）插件：把一个 Android Gradle 工程目录构建成 APK，自动准备缺失的 JDK / Android SDK / Gradle 工具链，并接入 DSH 宿主自身的**沙箱文件策略**与**一次性审批升权**。
 
-- 当前版本：`0.3.0`
+- 当前版本：`0.3.1`
 - 声明兼容的 DSH 范围（`package.json` `engines.dsh`）：`>=0.2.1-rc.1 <0.5.0-0`
 - 已实测宿主：DSH **`0.4.0-rc.2`**（桌面端内置 CLI + 公开 npm `dsh-tools@0.4.0-rc.2`）；并对照官方 `dsh-v0.4.1-alpha.1` 源码核对了 `tools` / `working-directory` / `sandbox` 接口一致性。
 
@@ -32,7 +32,7 @@ DeepSeek Harness（DSH）组合包（bundle）插件：把一个 Android Gradle 
 推荐使用打包好的 tarball 安装（无需任何构建脚本授权）：
 
 ```bash
-dsh plugin --profile <profile> add "<插件路径>/dsh-plugin-android-apk-0.3.0.tgz"
+dsh plugin --profile <profile> add "<插件路径>/dsh-plugin-android-apk-0.3.1.tgz"
 ```
 
 - `<profile>` 是你实际使用的 profile 名：桌面端通常是 `desktop`，Web 端通常是 `web`。查看已有 profile：
@@ -96,6 +96,20 @@ build_android_apk(project="myapp", variant="debug", clean=false)
 - `downloadsDir`、`jdk`、`sdk`、`gradle`、`logTail`（受 `logTailChars` 限制）
 
 `output.render` 返回简洁文本摘要（APK 路径 + 关键日志尾部，失败时最多几千字），**不会**把上百 KB 的原始 JSON 塞进模型上下文。策略/审批拒绝、参数非法（`ToolArgsError`）和取消（`AbortError`）按宿主约定抛出异常（`isError: true` 或 `TOOL_ABORTED`）。
+
+## Web GUI 页面：左侧导航栏「APK 打包」
+
+在支持 Web 界面的 profile（例如桌面端或 `web` profile，DSH `0.4` 结构）安装并重启后，左侧导航栏（`插件`、`自动化任务` 所在那排，紧邻「更多」上方）会出现 **「APK 打包」** 入口（与“任务看板”同样使用 `sidebar.panellist` + `main` 插槽）。纯 `headless` / CLI profile 没有页面，但 `build_android_apk` 工具照常可用。
+
+页面提供三块功能：
+
+1. **Gradle 下载 / 删除**：显示工具链缓存目录与已下载 Gradle 列表，支持输入版本下载（后台任务、进度可见）或点按钮删除（浏览器二次确认；仅允许删除 `<downloadRoot>/gradle/gradle-<严格版本号>` 普通目录，拒绝路径穿越、符号链接和缺少 `lib/` 的异常目录）。
+2. **参数填写后直接打包**：填写工程绝对路径、变体、`clean`、`compileSdk`、备用 Gradle 版本、输出目录与超时时间后，点 **「直接开始打包」** 在宿主后台执行（页面切走任务也继续跑），下方展示实时日志、可取消任务、成功后直接复制 APK 路径。
+   - **沙箱边界**：直接打包沿用宿主 `sandboxPolicy` 与 `ctx.sandbox.confine`，但因为是页面触发的无会话调用，工作区范围被收敛为**所选工程目录本身**（默认输出到 `<工程>/apk`），不会要求写整个进程 cwd。若宿主默认沙箱为 `read-only`，页面直接打包会按策略拒绝并提示改用「复制参数给 AI」让 AI 走一次性审批升权。
+   - **并发保护**：页面同一时间只允许一个打包任务运行；下载、删除和构建仍复用跨进程文件锁。注意工程自带可用 Wrapper 时打包优先用 Wrapper（页面下载的 Gradle 作为无 Wrapper 时的缓存）。
+3. **复制参数给 AI（改代码再构建）**：可额外填写一句补充要求（例如“把 minSdk 改成 26 后打包 release”），点击 **「复制参数给 AI」** 会生成带参数 JSON 块、补充说明与升权注意事项的提示词，或点 **「仅复制参数 JSON」** 只复制工具参数。若浏览器拦截自动复制权限，页面会自动弹出**已全选文本的兜底框**，按 `Ctrl+C` 即可复制；右上角 **「去会话窗口粘贴给 AI →」** 可切回对话窗口。
+
+**接口安全**：页面的后端接口挂在宿主 `ctx.webServer` 下且使用默认 `auth: 'required'`（未登录请求会被宿主返回 401），并额外校验同源 `Origin` / `Sec-Fetch-Site`、请求体大小上限（64 KB）。
 
 ## 插件配置（`cordis.patch.yml` 或 profile 覆盖层）
 
@@ -189,7 +203,7 @@ npm test
 ├── CHANGELOG.md / CHANGELOG.zh-CN.md
 ├── RELEASES.txt          # 当前打包 tarball 的 SHA-256 台账
 ├── SECURITY-REVIEW.md    # 本次安全与兼容性审查报告
-└── dsh-plugin-android-apk-0.3.0.tgz
+└── dsh-plugin-android-apk-0.3.1.tgz
 ```
 
 ## 常见问题（FAQ）
@@ -200,3 +214,4 @@ npm test
 - **提示 `read-only` 拒绝或工程在 `workspaceRoot` 之外**：这是宿主沙箱策略在起作用（不再静默绕过）。确认确实需要后，Agent 应只**一次**携带 `sandbox_permissions` 和 `justification` 重新请求升权，由你在审批弹窗决定是否允许；用户拒绝后不要反复重试。
 - **老工程需要 JDK 8**：插件最低按 Java 11 规划（AGP 7+/现代 Gradle 不再支持 JDK 8 运行）。纯老工程请自行配好 `JAVA_HOME` 并在沙箱允许的环境中构建。
 - **Gradle 依赖下载慢**：`GRADLE_USER_HOME` 在 `workspace-write` 下默认位于 `<workspace>/.android-build/gradle-user-home`，可复用后续构建缓存；网络受限时可确保 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量已在启动 DSH 前设置（会被白名单传给 Gradle）。
+

@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）组合包（bundle）插件：把一个 Android Gradle 工程目录构建成 APK，自动准备缺失的 JDK / Android SDK / Gradle 工具链，并接入 DSH 宿主自身的**沙箱文件策略**与**一次性审批升权**。
 
-- 当前版本：`0.3.1`
+- 当前版本：`0.3.2`
 - 声明兼容的 DSH 范围（`package.json` `engines.dsh`）：`>=0.2.1-rc.1 <0.5.0-0`
 - 已实测宿主：DSH **`0.4.0-rc.2`**（桌面端内置 CLI + 公开 npm `dsh-tools@0.4.0-rc.2`）；并对照官方 `dsh-v0.4.1-alpha.1` 源码核对了 `tools` / `working-directory` / `sandbox` 接口一致性。
 
@@ -26,13 +26,15 @@ DeepSeek Harness（DSH）组合包（bundle）插件：把一个 Android Gradle 
   - `sdkmanager` 同样通过 `java -classpath lib/sdkmanager-classpath.jar ... SdkManagerCli` 直接启动，不经过 Windows `cmd.exe`。
 - **APK 产物收集与复制**：构建前后对比 APK 快照（路径 + 修改时间 + 大小），优先报告本次新建/变化的产物；任务全部 `UP-TO-DATE` 时报告已有匹配变体产物并标记 `reused: true`。复制到 `apkOutputDir` 时使用排他创建（`COPYFILE_EXCL`），**绝不覆盖已有 APK**（重名自动加 `-2`、`-3` 后缀）。
 - **非 ASCII 路径处理**：工程或 SDK 路径含中文等非 ASCII 字符时，把工程复制到独立的 ASCII 临时目录（每次构建唯一目录，结束后自动清理）、按需缓存所选 platform/build-tools 的 ASCII SDK 子集，再把产物复制回 `apkOutputDir`。不会修改原工程的 `gradle.properties`。
+- **分阶段百分比进度（`0.3.2` 新增）**：打包任务在页面显示进度条与阶段说明：初始化 → 检查工程 → 下载/准备 JDK → 下载/准备 Android SDK → 准备构建目录 → 下载/准备 Gradle → 实时解析 Gradle 输出 `> Task …` 计数推进 → 收集与复制 APK → 完成 100%。下载 JDK/SDK/Gradle 时显示已下载 MB 数，进度只增不减；下载 Gradle 任务同样有进度。
+- **工程预检与「一键修复提示词」（`0.3.2` 新增）**：页面「预检工程」只读检查（不下载、不写盘、不起子进程）：是否为 Gradle 工程、AGP 版本、compileSdk 检测/回退、Wrapper 是否缺失或与所需 Java 不兼容、需要下载的 Gradle 版本、`local.properties` 的 `sdk.dir` 是否失效、中文路径提示等。发现错误/警告时点「复制修复提示词」，即可把问题清单、修复建议、当前打包参数和 `build_android_apk` 调用要求复制给 AI 一键修复。
 
 ## 安装
 
 推荐使用打包好的 tarball 安装（无需任何构建脚本授权）：
 
 ```bash
-dsh plugin --profile <profile> add "<插件路径>/dsh-plugin-android-apk-0.3.1.tgz"
+dsh plugin --profile <profile> add "<插件路径>/dsh-plugin-android-apk-0.3.2.tgz"
 ```
 
 - `<profile>` 是你实际使用的 profile 名：桌面端通常是 `desktop`，Web 端通常是 `web`。查看已有 profile：
@@ -198,12 +200,14 @@ npm test
 │   ├── build.js          # 沙箱与审批、JDK/SDK/Gradle 准备、纯 java 启动、staging、产物收集
 │   ├── download.js       # HTTPS 下载、官方校验和解析、超时/大小/魔数检查、镜像回退
 │   ├── archive.js        # ZIP / tar.gz 预校验、隔离解压、realpath 检查、安全合并
-│   └── lock.js           # 跨进程文件锁（令牌所有权、心跳、死 PID 原子回收）
+│   ├── lock.js           # 跨进程文件锁（令牌所有权、心跳、死 PID 原子回收）
+│   ├── ui-server.js      # 本地 Web GUI API（overview / probe / gradle 下载删除 / build 任务 / 进度 / 日志）
+│   └── client.js         # 「APK 打包」页面 bundle（预检 + 修复提示词、进度条、参数复制、实时日志）
 ├── test/                 # node:test 回归测试与契约测试
 ├── CHANGELOG.md / CHANGELOG.zh-CN.md
 ├── RELEASES.txt          # 当前打包 tarball 的 SHA-256 台账
 ├── SECURITY-REVIEW.md    # 本次安全与兼容性审查报告
-└── dsh-plugin-android-apk-0.3.1.tgz
+└── dsh-plugin-android-apk-0.3.2.tgz
 ```
 
 ## 常见问题（FAQ）
